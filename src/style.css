@@ -215,6 +215,9 @@ hr { border: 0; border-top: 1px solid var(--line); }
 .outline-slot { --pane-width: min(32cqw, 210px); }
 .outline-slot[inert] .outline { opacity: 0; transform: translateX(12px); }
 .outline { overflow: auto; padding: 12px; border-left: 1px solid var(--line); }
+/* Keep full-width rows inline. Thousands of block-level buttons slow down
+   selection updates in the adjacent WKWebView editor even with a static outline. */
+.outline .row { display: inline-flex; vertical-align: top; }
 .outline > div { display: flex; justify-content: space-between; align-items: center; padding-left: 8px; margin-bottom: 8px; color: var(--quiet); }
 .status { font-size: 12px; color: var(--quiet); min-height: 34px; padding: 0 12px 0 22px; gap: 14px; }
 .state { flex: none; gap: 3px; }

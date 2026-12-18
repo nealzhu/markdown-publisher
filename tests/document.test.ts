@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { derivedTitle, loadDocument, serialize } from '../src/lib/document'
+import { derivedTitle, loadDocument, serialize, saveSnapshot, ProtectedFieldsError, restoreProtected } from '../src/lib/document'
 
 describe('Markdown on disk', () => {
   it.each([
@@ -73,4 +73,111 @@ describe('Markdown on disk', () => {
     expect(note.original).toBe(text)
     expect(() => serialize(note)).toThrow()
   })
+})
+
+describe('thematic breaks and frontmatter', () => {
+  it.each(['---\n', '---\n\n正文', '---\n# 标题\n\n正文\n---\n余文', '---\n普通段落\n---\n下一段',
+    '---\n- 任务\n- 清单', '---\n[文档](https://example.org)', '---\n---\n正文', '---\n![封面](cover.png)',
+  ])('keeps the rule in the body for %j', text => {
+    const draft = loadDocument(text)
+    expect(draft.issue).toBeUndefined()
+    expect(draft.body).toBe(text)
+    draft.body += '\n新增'
+    expect(serialize(draft)).toBe(draft.body)
+    expect(saveSnapshot(draft).body).toBe(draft.body)
+  })
+
+  it('round trips a rule with BOM, CRLF and newly added metadata', () => {
+    const draft = loadDocument('\uFEFF---\r\n# 标题\r\n')
+    expect(draft.body).toBe('---\n# 标题\n')
+    draft.fields.title = '手动'
+    const next = saveSnapshot(draft)
+    expect(next.original).toBe('\uFEFF---\r\ntitle: "手动"\r\n---\r\n---\r\n# 标题\r\n')
+    expect(next.body).toBe(draft.body)
+  })
+
+  it.each(['---\nmeta: {a: [1, 2]} # extra\n...\n','---\n{custom: 42}\n---\n',
+    '---\n# 保留\n自定义字段: &x 42\nref: *x\n---\n'])('preserves unknown metadata %j', header => {
+    const draft = loadDocument(header + '---\n正文')
+    expect(draft.body).toBe('---\n正文')
+    draft.body += '!'
+    expect(saveSnapshot(draft).original).toBe(header + '---\n正文!')
+  })
+
+  it.each(['---\nunknown: 1\n', '---\ntags: [x\n---\n正文', '---\n{unknown: 2}\n正文',
+    '---\n# 注释\ntitle: 原文\n正文', '---\ntitle 原文\n---\n正文',
+  ])('requires an explicit choice for %j', text => {
+    const draft = loadDocument(text)
+    expect(draft.issue).toBeTruthy()
+    expect(() => serialize(draft)).toThrow()
+    const literal = loadDocument(text, 'markdown')
+    expect(serialize(literal)).toBe(text)
+    literal.body += '补充'
+    const next = saveSnapshot(literal)
+    expect(next.body).toBe(text + '补充')
+    expect(next.original).toBe(text + '补充')
+    expect(loadDocument(next.original).issue).toBeTruthy()
+  })
+
+  it.each(['---\ntitle: 待确认\n---\n正文', '---\ncustom: ['])('does not silently reclassify typed text %j', text => {
+    const draft = loadDocument('')
+    draft.body = text
+    expect(() => saveSnapshot(draft)).toThrow(/原始文件/)
+    expect(draft.body).toBe(text)
+    expect(saveSnapshot(loadDocument(text, 'markdown')).body).toBe(text)
+  })
+})
+
+describe('protected metadata recovery', () => {
+  it.each(['tags: [&tag 春天]\nextra: *tag', 'tags: [!!str 春天]'])('recovers only protected edits for %s', yaml => {
+    const header = '---\n' + yaml + '\ntitle: 旧\n---\n'
+    const draft = loadDocument(header + '正文')
+    draft.body += '新段落'
+    draft.fields.title = '新'
+    draft.fields.tags.push('本地')
+    expect(() => saveSnapshot(draft)).toThrow(ProtectedFieldsError)
+    const restored = restoreProtected(draft)
+    expect(restored?.keys).toEqual(['tags'])
+    const next = saveSnapshot({ ...draft, fields: restored!.fields })
+    expect(next.original).toBe(header.replace('旧', '"新"') + draft.body)
+    expect(draft.fields.tags).toEqual(['春天', '本地'])
+    expect(restoreProtected(next)).toBeUndefined()
+  })
+
+  it('can recover several fields and retain an editable summary', () => {
+    const draft = loadDocument('---\ntitle: &t 标题\ncopy: *t\ntags: [!!str 01]\n---\n正文')
+    draft.fields = { title: '临时', description: '保留', tags: [] }
+    const recovery = restoreProtected(draft)!
+    expect(recovery.keys).toEqual(['title','tags'])
+    expect(recovery.fields).toEqual({ title: '标题', description: '保留', tags: ['01'] })
+  })
+
+  it('also recovers unsupported insertions in a flow mapping', () => {
+    const draft = loadDocument('---\n{extra: 1}\n---\n正文')
+    draft.fields.description = '临时摘要'
+    expect(restoreProtected(draft)?.keys).toEqual(['description'])
+    expect(() => saveSnapshot(draft)).toThrow(ProtectedFieldsError)
+  })
+})
+
+describe('automatic title', () => {
+  it('does not scan an arbitrarily long introduction', () => {
+    expect(derivedTitle('<!--' + 'x'.repeat(100_000) + '-->\n# 超出范围')).toBe('未命名文档')
+  })
+
+  it.each([
+    ['## **标题** 与 [链接](https://example.com) ###', '标题 与 链接'],
+    ['\n---\n***\n___\n\n> **第一段**，含 ~~删除~~ 与 `a_b`。\n\n第二段', '第一段，含 删除 与 a_b。'],
+    ['标题一\n=======\n\n正文', '标题一'],
+    ['![仅替代文字](cover.png "图片说明")\n\n正文', '正文'],
+    ['[![缩略图](a.png)](b)\n*图注：不要用作标题*\n\n正文', '正文'],
+    ['![图](a.png) 真的标题', '真的标题'],
+    ['![图](a.png)', '未命名文档'],
+    ['~~~ts\n# 假标题\n~~~\n\n# 真标题', '真标题'],
+    ['````\n```\n注释\n````\n\n正文', '正文'],
+    ['    code\n\n<!--\n# 注释\n-->\n\n- 有效正文', '有效正文'],
+    ['<!--\n仍在注释内', '未命名文档'],
+    ['引用 <!--内部内容--> A &amp; B', '引用 A & B'],
+    ['\n\n1. **正文** [链接](u)', '正文 链接'],
+  ])('extracts %j', (body, expected) => expect(derivedTitle(body)).toBe(expected))
 })

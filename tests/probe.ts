@@ -120,6 +120,84 @@ async function checkProperties() {
   check(!bounds('#properties').height, 'properties collapse')
 }
 
+// Exercise the UI recovery paths without opening a picker or writing a user file.
+async function checkRawRecovery() {
+  const view = () => EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-content')!)!
+  const raw = () => document.querySelector<HTMLTextAreaElement>('dialog textarea')!
+  const open = () => Array.from(document.querySelectorAll<HTMLButtonElement>('#more button'))
+    .find(b => b.textContent?.includes('原始文件'))!.click()
+  const field = (target: HTMLTextAreaElement | HTMLInputElement, value: string) => {
+    target.value = value
+    target.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const apply = async (selector = 'button.primary') => {
+    document.querySelector<HTMLButtonElement>('dialog .dialog-actions ' + selector)!.click()
+    await wait(300)
+  }
+  const saved: string[] = []
+  const save = native.saveNew
+  native.saveNew = async (_, _name, content) => { saved.push(content); return null }
+  try {
+    const sample = '---\ntags: [&tag 春天]\nextra: *tag\n---\n正文'
+    open()
+    await tick()
+    field(raw(), sample)
+    await apply()
+    const cm = view()
+    check(cm.state.doc.toString() === '正文', 'raw header separation')
+    cm.dispatch({ changes: { from: 2, insert: '!' } })
+    button('文档属性').click()
+    await wait(300)
+    const tags = document.querySelector<HTMLInputElement>('#tag-input')!
+    const title = document.querySelector<HTMLInputElement>('input[aria-label="文档标题"]')!
+    const summary = document.querySelector<HTMLTextAreaElement>('#summary')!
+    // Event guard only. This cannot establish real OS input method behavior.
+    for (const input of [title, summary, tags]) {
+      input.focus()
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      button('分栏').click()
+      await tick()
+      check(button('源码').ariaPressed === 'true', 'composition guard ' + input.id)
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    }
+    field(title, '手动')
+    field(tags, 'test')
+    tags.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await tick()
+    check(document.title.includes('手动'), 'manual title priority')
+    button('保存').click()
+    await wait(100)
+    check(!saved.length && document.querySelector('.notice')?.textContent?.includes('tags'), 'unsafe save')
+    open()
+    await tick()
+    check(raw().value.includes('正文!') && raw().value.includes('&tag 春天'), 'safe recovery snapshot')
+    await apply('button:first-child')
+    check(button('移除标签 test') && cm.state.doc.toString() === '正文!', 'cancel discards recovery only')
+    document.querySelector<HTMLButtonElement>('.notice button')!.click()
+    await tick()
+    await apply()
+    check(view() === cm && !button('移除标签 test') && title.value === '手动', 'selective restore')
+    check(undo(cm) && cm.state.doc.toString() === '正文' && redo(cm), 'recovery history')
+    button('保存').click()
+    await wait(100)
+    check(saved[0] === sample.replace('\nextra: *tag\n','\nextra: *tag\ntitle: "手动"\n') + '!', 'recovered write')
+    open()
+    await tick()
+    const ambiguous = '---\ntitle: incomplete'
+    field(raw(), ambiguous)
+    await apply()
+    check(raw()?.value === ambiguous, 'incomplete YAML guard')
+    await apply('button:nth-child(2)')
+    check(view().state.doc.toString() === ambiguous, 'explicit literal mode')
+    check(document.activeElement === view().contentDOM, 'focus after literal choice')
+    button('保存').click()
+    await wait(100)
+    check(saved[1] === ambiguous, 'literal roundtrip')
+  } finally {
+    native.saveNew = save
+  }
+}
+
 const example = '// 记录\nconst rain: number = 3\nconsole.log("雨", rain)\n'
 
 async function checkCodePreview() {
@@ -259,6 +337,18 @@ async function probe() {
   button('源码').click()
   set(original)
   await tick()
+  check(!article.firstChild, 'hidden preview retained DOM')
+  button('大纲').click()
+  await wait(300)
+  const rows = document.querySelectorAll<HTMLButtonElement>('.outline [data-line]')
+  check(rows.length >= 2, 'outline did not refresh')
+  const first = rows[0].getBoundingClientRect()
+  const second = rows[1].getBoundingClientRect()
+  check(first.width > 0 && first.left === second.left && first.bottom === second.top, 'outline row layout')
+  rows[1].click()
+  check(view.state.doc.lineAt(view.state.selection.main.head).number === Number(rows[1].dataset.line), 'outline navigation')
+  button('大纲').click()
+  await tick()
   document.querySelector<HTMLButtonElement>('#more button')!.click()
   await wait(100)
   const fresh = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-content')!)
@@ -274,6 +364,7 @@ async function probe() {
   document.querySelector<HTMLButtonElement>('dialog .dialog-actions button')!.click()
   await wait(250)
   check(!document.querySelector('dialog')?.open && fresh.state.doc.toString() === '仅在内存中', 'cancel transition')
+  await checkRawRecovery()
   return {
     pass: true, visibility: document.visibilityState, windowFocused, fontFaces: font.length, typography: [...metrics],
     units: long.length, lines: long.split('\n').length, edits: times.length,

@@ -1,4 +1,5 @@
 import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml'
+import MarkdownIt from 'markdown-it'
 
 export interface Fields { title: string; description: string; tags: string[] }
 const keys = ['title', 'description', 'tags'] as const
@@ -10,16 +11,28 @@ export interface Draft {
   fields: Fields
   original: string
   issue?: string
+  literal?: boolean
 }
 
-function split(original: string) {
+// A leading rule alone is not evidence of metadata. Keep suspected broken mappings
+// behind the raw editor, including unknown keys, flow maps and misplaced delimiters.
+function looksLikeYaml(source: string) {
+  const mapping = /^[ \t]*[^#\s][^\r\n]*:(?:\s|$)/m
+  const suspiciousKey = /^[ \t]*(?:(?:title|description|tags)(?:\s|:|$)|[\w.-]+:(?!\/\/))/m
+  const yamlMarker = /^[ \t]*(?:[{}&%?]|!(?!\[)|\[(?![^\r\n]*\]\())/m
+  return mapping.test(source) || suspiciousKey.test(source) || yamlMarker.test(source)
+}
+
+function split(original: string, literal = false) {
   const bom = original.startsWith('\uFEFF') ? '\uFEFF' : ''
   const text = original.slice(bom.length)
   const eol = text.match(/\r\n?|\n/)?.[0] ?? '\n'
-  const open = /^---[ \t]*(?:\r\n?|\n)/.exec(text)?.[0]
-  if (!open) return { bom, eol, open: '', yaml: '', close: '', body: text }
+  const plain = { bom, eol, open: '', yaml: '', close: '', body: text }
+  const open = !literal && /^---[ \t]*(?:\r\n?|\n)/.exec(text)?.[0]
+  if (!open) return plain
   const rest = text.slice(open.length)
   const end = /^(?:---|\.\.\.)[ \t]*(?:\r\n?|\n|$)/m.exec(rest)
+  if (!looksLikeYaml(rest.slice(0, end?.index))) return plain
   if (!end) throw new Error('缺少 YAML 结束分隔符，请检查文件开头的 ---。')
   return { bom, eol, open, yaml: rest.slice(0, end.index), close: end[0], body: rest.slice(end.index + end[0].length) }
 }
@@ -52,17 +65,43 @@ function attributes(yaml: string) {
   return { parsed, fields }
 }
 
-export function loadDocument(original: string): Draft {
+export function loadDocument(original: string, mode: 'auto' | 'markdown' = 'auto'): Draft {
   try {
-    const { yaml, body } = split(original)
-    return { body: normalize(body), fields: attributes(yaml).fields, original }
+    const literal = mode === 'markdown'
+    const { yaml, body } = split(original, literal)
+    return { body: normalize(body), fields: attributes(yaml).fields, original, literal }
   } catch (error) {
     return { original, fields: { title: '', description: '', tags: [] }, body: normalize(original), issue: String(error) }
   }
 }
 
+export class ProtectedFieldsError extends Error {}
+
+function protectedKeys({ parsed, fields: prior }: ReturnType<typeof attributes>, fields: Fields) {
+  return keys.filter(key => {
+    if (JSON.stringify(fields[key]) === JSON.stringify(prior[key])) return false
+    const node = parsed.get(key, true)
+    if (!node) return isMap(parsed.contents) && parsed.contents.flow
+    // Replacing a sequence would also drop anchors and explicit types on its entries.
+    return (!isScalar(node) && !isSeq(node)) || !node.range || node.anchor || node.tag ||
+      (isSeq(node) && node.items.some(item => isScalar(item) && (item.anchor || item.tag)))
+  })
+}
+
+export function restoreProtected(draft: Draft) {
+  const original = attributes(split(draft.original, draft.literal).yaml)
+  const locked = protectedKeys(original, draft.fields)
+  if (!locked.length) return
+  const fields = { ...draft.fields }
+  for (const key of locked) Object.assign(fields, { [key]: original.fields[key] })
+  return { keys: locked, fields }
+}
+
 function editFields(yaml: string, fields: Fields, eol: string) {
-  const { parsed, fields: prior } = attributes(yaml)
+  const original = attributes(yaml)
+  const { parsed, fields: prior } = original
+  const locked = protectedKeys(original, fields)
+  if (locked.length) throw new ProtectedFieldsError(`${locked.join('、')} 涉及特殊 YAML 标记或行内映射。请打开原始文件恢复受保护属性，正文和其他修改会保留。`)
   const edits: { start: number; end: number; value: string }[] = []
   let added = ''
   for (const key of keys) {
@@ -70,15 +109,10 @@ function editFields(yaml: string, fields: Fields, eol: string) {
     if (value === JSON.stringify(prior[key])) continue
     const node = parsed.get(key, true)
     if (!node) {
-      if (isMap(parsed.contents) && parsed.contents.flow) throw new Error('请在原始文件中给行内 YAML 对象添加属性。')
       added += key + ': ' + value + eol
       continue
     }
-    // Replacing a sequence also replaces the anchors and explicit tags of its entries.
-    if ((!isScalar(node) && !isSeq(node)) || !node.range || node.anchor || node.tag ||
-      (isSeq(node) && node.items.some(item => isScalar(item) && (item.anchor || item.tag)))) {
-      throw new Error(`${key} 含特殊 YAML 标记，请撤销该属性的修改后在原始文件中编辑。`)
-    }
+    if ((!isScalar(node) && !isSeq(node)) || !node.range) throw new Error('无法安全修改属性。')
     // Patch only the value range. Unknown fields, quoting, directives and surrounding comments stay intact.
     const [start, end] = node.range
     const suffix = yaml.slice(start, end).match(/(?:\r\n?|\n)$/)?.[0] ?? ''
@@ -95,7 +129,7 @@ function editFields(yaml: string, fields: Fields, eol: string) {
 
 export function serialize(draft: Draft): string {
   if (draft.issue) throw new Error('请先修复原始文件中的 YAML。')
-  const { bom, open, yaml, close, body, eol } = split(draft.original)
+  const { bom, open, yaml, close, body, eol } = split(draft.original, draft.literal)
   const header = editFields(yaml, draft.fields, eol)
   const text = normalize(body) === draft.body ? body : draft.body.replaceAll('\n', eol)
   if (!open && !header) return bom + text
@@ -103,13 +137,47 @@ export function serialize(draft: Draft): string {
   return bom + (open || '---' + eol) + header + end + (text && !/[\r\n]$/.test(end) ? eol : '') + text
 }
 
+// Re-open exactly what would be written before allowing any disk I/O. Text typed
+// in the body must never silently turn into a new header on save.
+export function saveSnapshot(draft: Draft) {
+  const content = serialize(draft)
+  const { title, description, tags } = draft.fields
+  const literal = draft.literal && !title && !description && !tags.length
+  const next = loadDocument(content, literal ? 'markdown' : 'auto')
+  if (next.issue || next.body !== draft.body)
+    throw new Error('开头可能是 YAML。请打开原始文件，确认属性或选择整篇按正文编辑。')
+  return next
+}
+
+// Parse only a bounded prefix. HTML recognition is for skipping comments here,
+// never for rendering. The preview retains its independent HTML-disabled parser.
+const titleParser = new MarkdownIt({ html: true, linkify: false })
+export const titleLimit = 4096
+
 export function derivedTitle(body: string) {
-  for (const line of body.split('\n', 100)) {
-    const text = line.trim()
-    if (!text || /^(?:```|~~~|---|\*\*\*|<!--)/.test(text)) continue
-    const title = text.replace(/^(?:#{1,6}|>|[-*+]|\d+\.)\s+/, '').replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .replace(/[*_`~]/g, '').trim()
-    if (title) return title.slice(0, 72)
+  let afterImage = false
+  for (const block of titleParser.parse(body.slice(0, titleLimit), {})) {
+    if (block.type !== 'inline') continue
+    let line = ''
+    let image = false
+    function candidate() {
+      const value = line.trim().replace(/\s+/g, ' ')
+      const caption = afterImage && /^(?:图注|图片说明|图\s*\d*)\s*[:：]/.test(value)
+      afterImage = image
+      line = ''
+      image = false
+      return caption ? '' : value
+    }
+    for (const token of block.children ?? []) {
+      if (token.type === 'text' || token.type === 'code_inline') line += token.content
+      if (token.type === 'image') image = true
+      if (token.type === 'softbreak' || token.type === 'hardbreak') {
+        const text = candidate()
+        if (text) return Array.from(text).slice(0, 72).join('')
+      }
+    }
+    const text = candidate()
+    if (text) return Array.from(text).slice(0, 72).join('')
   }
   return '未命名文档'
 }

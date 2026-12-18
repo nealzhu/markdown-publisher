@@ -70,6 +70,11 @@ export function renderPreview(root: HTMLElement, source: string) {
   sourceMaps.set(root, marks)
 }
 
+export function clearPreview(root: HTMLElement) {
+  sourceMaps.delete(root)
+  root.replaceChildren()
+}
+
 export function followSource(root: HTMLElement, line: number, bottom: boolean) {
   if (bottom) { root.scrollTop = root.scrollHeight; return }
   const marks = sourceMaps.get(root) ?? root.querySelectorAll<HTMLElement>('[data-line]')
