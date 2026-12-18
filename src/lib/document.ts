@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
+import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml'
 
 export interface Fields { title: string; description: string; tags: string[] }
 const keys = ['title', 'description', 'tags'] as const
@@ -28,6 +28,14 @@ function attributes(yaml: string) {
   const parsed = parseDocument(yaml, { prettyErrors: true })
   if (parsed.errors.length) throw new Error(parsed.errors[0].message)
   if (parsed.contents && !isMap(parsed.contents)) throw new Error('文档属性需要是 YAML 键值对。')
+  // parseDocument accepts unresolved aliases. Check references without expanding the alias graph.
+  const anchors = new Set<string>()
+  visit(parsed, {
+    Value(_, node) { if (node.anchor) anchors.add(node.anchor) },
+    Alias(_, node) {
+      if (!anchors.has(node.source)) throw new Error(`找不到 YAML 锚点 &${node.source}，请检查原始文件。`)
+    },
+  })
   const fields: Fields = { title: '', description: '', tags: [] }
   for (const key of keys) {
     const node = parsed.get(key, true)
@@ -66,7 +74,11 @@ function editFields(yaml: string, fields: Fields, eol: string) {
       added += key + ': ' + value + eol
       continue
     }
-    if ((!isScalar(node) && !isSeq(node)) || !node.range || node.anchor || node.tag) throw new Error(`${key} 含特殊 YAML 标记，请在原始文件中修改。`)
+    // Replacing a sequence also replaces the anchors and explicit tags of its entries.
+    if ((!isScalar(node) && !isSeq(node)) || !node.range || node.anchor || node.tag ||
+      (isSeq(node) && node.items.some(item => isScalar(item) && (item.anchor || item.tag)))) {
+      throw new Error(`${key} 含特殊 YAML 标记，请撤销该属性的修改后在原始文件中编辑。`)
+    }
     // Patch only the value range. Unknown fields, quoting, directives and surrounding comments stay intact.
     const [start, end] = node.range
     const suffix = yaml.slice(start, end).match(/(?:\r\n?|\n)$/)?.[0] ?? ''

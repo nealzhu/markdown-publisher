@@ -58,6 +58,19 @@ async function checkPanels() {
     dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
     await wait(250)
     check(!dialog.open && getComputedStyle(app).filter === 'none', 'settings dismissal')
+    settings.click()
+    await tick()
+    check(dialog.open, 'reopen settings')
+    // A paused animation never resolves its finished promise.
+    const blocked = new Animation()
+    dialog.getAnimations = () => [blocked]
+    try {
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await wait(500)
+      check(!dialog.open, 'stalled animation blocked settings dismissal')
+    } finally {
+      Reflect.deleteProperty(dialog, 'getAnimations')
+    }
     folders.click()
     documents.click()
     await wait(300)

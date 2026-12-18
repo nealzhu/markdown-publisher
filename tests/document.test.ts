@@ -41,6 +41,32 @@ describe('Markdown on disk', () => {
     expect(loadDocument(text).fields).toEqual(note.fields)
   })
 
+  it.each(['tags: [&tag 春天]', 'tags:\n  - &tag 春天'])('protects anchors inside %s', tags => {
+    const header = '---\n' + tags + '\nextra: *tag\n---\n'
+    const note = loadDocument(header + '原文')
+    note.body = '修改正文'
+    expect(serialize(note)).toBe(header + note.body)
+    note.fields.tags = ['夏天']
+    expect(() => serialize(note)).toThrow()
+    expect(note.original).toBe(header + '原文')
+  })
+
+  it('requires raw repair for dangling aliases in unknown fields', () => {
+    const note = loadDocument('---\ntitle: 例子\nextra: *missing\n---\n正文')
+    expect(note.issue).toBeTruthy()
+    expect(() => serialize(note)).toThrow()
+    expect(serialize(loadDocument('---\nextra: &x [*x]\n---\n正文'))).toContain('extra: &x [*x]')
+  })
+
+  it('preserves explicit YAML types on tag entries', () => {
+    const text = '---\ntags: [!!str 2026]\n---\n原文'
+    const note = loadDocument(text)
+    expect(note.fields.tags).toEqual(['2026'])
+    expect(serialize(note)).toBe(text)
+    note.fields.tags.push('春天')
+    expect(() => serialize(note)).toThrow(/特殊 YAML 标记/)
+  })
+
   it.each(['---\nfoo: [x\n---\nbody', '---\ntitle: X', '---\nfoo: 1\nfoo: 2\n---\n', '---\ntags: 12\n---\n'])('blocks ambiguous edits for %j', text => {
     const note = loadDocument(text)
     expect(note.issue).toBeTruthy()

@@ -168,7 +168,17 @@
     // Keep the native dialog and its backdrop in the top layer until the exit finishes.
     closing = true
     await tick()
-    await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished))
+    // WebKit can suspend animation frames while the window is occluded.
+    // A stalled exit animation must not block cancel, save or quit indefinitely.
+    const animations = dialog.getAnimations()
+    if (animations.length) {
+      let timer: number | undefined
+      await Promise.race([
+        Promise.allSettled(animations.map(animation => animation.finished)),
+        new Promise<void>(resolve => { timer = window.setTimeout(resolve, 350) }),
+      ])
+      window.clearTimeout(timer)
+    }
     dialog.close()
     modal = ''
     pending = null
@@ -181,6 +191,7 @@
     const next = loadDocument(raw.replaceAll('\n', eol))
     if (next.issue) { rawError = next.issue; return }
     if (raw !== (draft.issue ? draft.body : normalize(serialize(draft)))) {
+      if (draft.issue) error = ''
       draft = next
       rawChanged = true
       generation++
