@@ -1,0 +1,80 @@
+/* The bundled WenKai face is Regular only. Keep synthesis local to rendered prose. */
+article {
+  font-synthesis: weight style;
+  --quote-rule: color-mix(in srgb, var(--quiet) 34%, var(--paper));
+}
+article strong { font-size: inherit; font-weight: 700; }
+article em { font-style: italic; }
+article s { color: var(--quiet); text-decoration-thickness: 1px; }
+article .reference {
+  color: var(--md-link);
+  text-decoration: underline;
+  text-underline-offset: .17em;
+  text-decoration-thickness: 1px;
+}
+article .image-alt { color: var(--quiet); }
+article :is(h1,h2,h3,h4,h5,h6) {
+  margin: 1.4em 0 .52em;
+  font-weight: 700;
+  line-height: 1.42;
+}
+article h1 { font-size: 1.7em; }
+article h2 { font-size: 1.4em; }
+article h3 { font-size: 1.2em; }
+article h4 { font-size: 1.06em; }
+article h5, article h6 { font-size: 1em; }
+article h6 { color: var(--quiet); }
+article :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 .95em; }
+article hr { margin: 1.6em 0; }
+article blockquote {
+  padding-inline-start: .95em;
+  color: var(--quiet);
+  border-inline-start: 3px solid var(--quote-rule);
+}
+article blockquote p { margin-bottom: .55em; }
+article :is(ul, ol) { padding-inline-start: 1.55em; }
+article li::marker { color: var(--quiet); }
+article li + li { margin-top: .18em; }
+article li > :is(ul, ol) { margin-block: .18em 0; }
+article > :first-child, article :is(blockquote, li) > :first-child { margin-top: 0; }
+article > :last-child, article :is(blockquote, li) > :last-child { margin-bottom: 0; }
+
+article code, article pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+article code {
+  font-size: .89em;
+  padding: .1em .32em;
+  border-radius: 4px;
+  background: var(--control);
+}
+article pre {
+  font-size: .89em;
+  line-height: 1.65;
+  padding: .9em 1em;
+  overflow: auto;
+  background: var(--rail);
+  border-radius: 7px;
+}
+article pre code { font-size: inherit; padding: 0; background: none; }
+article pre .code-keyword { color: var(--md-strong); }
+article pre .code-function { color: var(--md-code); }
+article pre .code-string { color: var(--md-quote); }
+article pre .code-value { color: var(--md-heading); }
+article pre .code-type { color: var(--md-emphasis); }
+article pre .code-property { color: var(--md-link); }
+article pre .code-comment { color: var(--md-mark); }
+article table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: .95em;
+  line-height: 1.65;
+}
+article :is(th, td) {
+  border: 1px solid var(--line);
+  padding: .4em .85em;
+  text-align: start;
+}
+article th { font-weight: 700; background: var(--rail); }
+article tbody tr:nth-child(even) { background: var(--list); }
+article .align-center { text-align: center; }
+article .align-right { text-align: right; }

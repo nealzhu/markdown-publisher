@@ -1,0 +1,42 @@
+{
+  "name": "markdown-publisher",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.17.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --bundles app",
+    "web:dev": "vite",
+    "probe": "VITE_M7_PROBE=1 tauri dev --no-watch --config tests/probe.config.json",
+    "web:build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json && cargo fmt --manifest-path src-tauri/Cargo.toml -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "test": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
+    "@lucide/svelte": "^1.91.0",
+    "@tauri-apps/api": "~2.12.5",
+    "lxgw-wenkai-webfont": "^1.7.0",
+    "markdown-it": "^15.0.3",
+    "svelte": "^5.61.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "~2.12.6",
+    "@types/node": "^26.6.12",
+    "svelte-check": "^4.8.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

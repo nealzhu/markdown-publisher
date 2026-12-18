@@ -1,0 +1,33 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Markdown Publisher",
+  "version": "0.1.0",
+  "identifier": "local.markdown-publisher.editor",
+  "build": {
+    "beforeDevCommand": "pnpm web:dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm web:build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main", "title": "Markdown Publisher",
+      "width": 1220, "height": 800, "minWidth": 850, "minHeight": 500,
+      "center": true, "titleBarStyle": "Overlay", "hiddenTitle": true,
+      "trafficLightPosition": { "x": 16, "y": 27 },
+      "dragDropEnabled": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [{
+        "identifier": "editor", "windows": ["main"],
+        "permissions": [
+          "core:event:allow-listen", "core:event:allow-unlisten",
+          "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
+          "core:menu:allow-new", "core:menu:allow-popup", "core:resources:allow-close"
+        ]
+      }]
+    }
+  },
+  "bundle": { "active": true, "macOS": { "minimumSystemVersion": "14.0" }, "targets": ["app"], "icon": ["icons/icon.icns","icons/icon.png"] }
+}
