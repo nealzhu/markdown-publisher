@@ -8,7 +8,7 @@
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
   import { syntax } from '../lib/syntax'
   import { addons } from '../lib/extensions'
-  import { followSource, renderPreview } from '../lib/preview'
+  import { clearPreview, followSource, renderPreview } from '../lib/preview'
 
   let { body, mode, readonly, onChange, onCursor }: {
     body: string; mode: 'source' | 'split' | 'preview'; readonly: boolean
@@ -119,11 +119,11 @@
   $effect(() => {
     const typing = previousMode === 'split' && mode === 'split'
     previousMode = mode
-    if (mode === 'source') return
+    if (mode === 'source') { clearPreview(preview); return }
     const value = body
     const handle = setTimeout(() => {
       try { render(preview, value); sync() }
-      catch { preview.textContent = '预览失败，请切回源码检查。' }
+      catch { clearPreview(preview); preview.textContent = '预览失败，请切回源码检查。' }
     }, typing ? 140 : 0)
     return () => clearTimeout(handle)
   })

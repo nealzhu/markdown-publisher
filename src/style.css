@@ -215,6 +215,9 @@ hr { border: 0; border-top: 1px solid var(--line); }
 .outline-slot { --pane-width: min(32cqw, 210px); }
 .outline-slot[inert] .outline { opacity: 0; transform: translateX(12px); }
 .outline { overflow: auto; padding: 12px; border-left: 1px solid var(--line); }
+/* Keep full-width rows inline. Thousands of block-level buttons slow down
+   selection updates in the adjacent WKWebView editor even with a static outline. */
+.outline .row { display: inline-flex; vertical-align: top; }
 .outline > div { display: flex; justify-content: space-between; align-items: center; padding-left: 8px; margin-bottom: 8px; color: var(--quiet); }
 .status { font-size: 12px; color: var(--quiet); min-height: 34px; padding: 0 12px 0 22px; gap: 14px; }
 .state { flex: none; gap: 3px; }
@@ -278,6 +281,7 @@ dialog.closing::backdrop { animation: disappear var(--dialog-out) ease-out forwa
 .raw { width: min(760px, 86vw); }
 .raw textarea { width: 100%; height: 52vh; resize: none; padding: 12px; border: 1px solid var(--line); font: 14px/1.7 ui-monospace, monospace; }
 .raw p { white-space: pre-wrap; max-height: 16vh; overflow: auto; margin-bottom: 12px; }
+.raw p span { display: block; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
 @container editor (max-width: 495px) {
   .position { display: none; }
   .toolbar { gap: 2px; padding-right: 5px; }

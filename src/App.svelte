@@ -5,7 +5,7 @@
   import Sidebar from './components/Sidebar.svelte'
   import Properties from './components/Properties.svelte'
   import Settings from './components/Settings.svelte'
-  import { derivedTitle, loadDocument, normalize, serialize } from './lib/document'
+  import { derivedTitle, loadDocument, normalize, rawSnapshot, saveSnapshot, titleLimit } from './lib/document'
   import { native, basename, type OpenFile, type Scope, type Entry } from './lib/native'
   import { loadPreferences, storePreferences } from './lib/preferences'
   import { modes, type Mode } from './lib/actions'
@@ -34,6 +34,8 @@
   let outline = $state(false)
   let busy = $state(false)
   let error = $state('')
+  let showRawHelp = $state(false)
+  let composingField: EventTarget | null = null
   let row = $state(1)
   let column = $state(1)
   let editor = $state<Editor>()
@@ -43,11 +45,15 @@
   let closing = $state(false)
   let modal = $state<'settings' | 'raw' | 'confirm' | ''>('')
   let raw = $state('')
+  let rawSource = ''
+  let recovery = $state<ReturnType<typeof rawSnapshot>['recovery']>()
   let rawError = $state('')
+  const canUseLiteral = $derived(!recovery && /^\uFEFF?---[ \t]*\n/.test(raw))
   let pending = $state<(() => Promise<void>) | null>(null)
 
   const dirty = $derived(rawChanged || draft.body !== savedBody || JSON.stringify(draft.fields) !== savedFields)
-  const inferred = $derived(derivedTitle(draft.body))
+  const prefix = $derived(draft.body.slice(0, titleLimit))
+  const inferred = $derived(draft.fields.title.trim() ? '' : derivedTitle(prefix))
   const title = $derived(draft.fields.title.trim() || addons.find(a => a.profile?.displayTitle)?.profile?.displayTitle?.(draft) || inferred)
   const folders = $derived(!focusMode && prefs.folders)
   const documents = $derived(!focusMode && prefs.documents)
@@ -61,10 +67,17 @@
     prefs[pane] = !prefs[pane]
   }
 
+  let outlineText = $state('')
+  $effect(() => {
+    if (!outline || focusMode) { outlineText = ''; return }
+    const source = draft.body
+    const handle = setTimeout(() => { outlineText = source }, 140)
+    return () => clearTimeout(handle)
+  })
   const headings = $derived.by(() => {
-    if (!outline) return []
+    if (!outlineText) return []
     let fence = ''
-    return draft.body.split('\n').flatMap((line, i) => {
+    return outlineText.split('\n').flatMap((line, i) => {
       const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
       if (delimiter && !fence) fence = delimiter
       else if (delimiter?.startsWith(fence)) fence = ''
@@ -138,9 +151,10 @@
 
   async function save(copy = false) {
     if (draft.issue) throw new Error('请先检查并修复原始文件。')
-    const content = serialize(draft)
-    const next = loadDocument(content)
-    if (next.issue) throw new Error(next.issue)
+    let next
+    try { next = saveSnapshot(draft) }
+    catch (e) { showRawHelp = true; throw e }
+    const content = next.original
     if (!file || copy) {
       const name = file ? basename(file.path).replace(/\.[^.]+$/, '') + ' 副本' : title.slice(0, 54)
       const result = await native.saveNew(workspace ? [workspace.id, path] : null, name, content)
@@ -154,7 +168,6 @@
     } else if (dirty) {
       file.version = await native.save(file, content)
     }
-    if (draft.body !== next.body) generation++
     draft = next
     guide = rawChanged = false
     savedBody = draft.body
@@ -183,21 +196,43 @@
     modal = ''
     pending = null
     rawError = ''
+    recovery = undefined
+    rawSource = raw = ''
     closing = false
   }
-  function applyRaw() {
+  function openRaw() {
+    const preview = rawSnapshot(draft)
+    recovery = preview.recovery
+    rawSource = preview.source
+    raw = normalize(rawSource)
+    rawError = draft.issue ?? ''
+    show('raw')
+  }
+  async function applyRaw(literal = false) {
     if (closing) return
     const eol = draft.original.match(/\r\n?|\n/)?.[0] ?? '\n'
-    const next = loadDocument(raw.replaceAll('\n', eol))
+    const edited = raw !== normalize(rawSource)
+    const next = loadDocument(edited ? raw.replaceAll('\n', eol) : rawSource, literal ? 'markdown' : 'auto')
     if (next.issue) { rawError = next.issue; return }
-    if (raw !== (draft.issue ? draft.body : normalize(serialize(draft)))) {
-      if (draft.issue) error = ''
+    if (recovery && !edited) {
+      // Keep the current CodeMirror instance, selection and undo history.
+      draft.fields = recovery.fields
+    } else if (edited || draft.issue || next.body !== draft.body || next.literal !== draft.literal) {
+      const unchanged = !dirty && next.original === draft.original
       draft = next
-      rawChanged = true
+      if (unchanged) {
+        savedBody = next.body
+        savedFields = JSON.stringify(next.fields)
+      }
+      rawChanged = !unchanged
       generation++
       row = column = 1
     }
-    dismiss()
+    error = ''
+    showRawHelp = false
+    if (literal && mode === 'preview') mode = 'source'
+    await dismiss()
+    if (mode !== 'preview') editor?.focus()
   }
 
   async function run(job: () => Promise<unknown>) {
@@ -206,6 +241,7 @@
     const focused = document.activeElement
     busy = true
     error = ''
+    showRawHelp = false
     try { await job() }
     catch (e) { error = String(e).replace(/^Error: /, '') }
     finally {
@@ -215,8 +251,11 @@
       else if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) focused.focus()
     }
   }
+  function composing() {
+    return editor?.composing() || (composingField && composingField === document.activeElement)
+  }
   function transition(job: () => Promise<void>) {
-    if (busy || modal || editor?.composing()) return
+    if (busy || modal || composing()) return
     properties?.commit()
     if (dirty) { pending = job; show('confirm') }
     else void run(job)
@@ -228,7 +267,7 @@
     void run(async () => { if (!keep || await save()) await job?.() })
   }
   function action(id: string) {
-    if (busy || modal || editor?.composing()) return
+    if (busy || modal || composing()) return
     menu?.hidePopover()
     properties?.commit()
     switch (id) {
@@ -246,11 +285,7 @@
         break
       case 'focus': focusMode = !focusMode; break
       case 'raw':
-        try {
-          raw = draft.issue ? draft.body : normalize(serialize(draft))
-          rawError = draft.issue ?? ''
-          show('raw')
-        } catch (e) { error = String(e) }
+        try { openRaw() } catch (e) { error = String(e) }
         break
       default:
         for (const addon of addons) addon.commands?.find(command => command.id === id)?.run(draft)
@@ -319,7 +354,7 @@
 
   function contextMenu(event: MouseEvent) {
     event.preventDefault()
-    if (busy || closing || editor?.composing() || !(event.target instanceof Element)) return
+    if (busy || closing || composing() || !(event.target instanceof Element)) return
     const items = contextItems(event.target, event)
     if (!items.length) return
     if (import.meta.env.DEV && !modal) {
@@ -330,6 +365,8 @@
 </script>
 
 <svelte:window bind:innerWidth={screenWidth} oncontextmenu={contextMenu}
+  oncompositionstart={e => composingField = e.target} oncompositionend={() => composingField = null}
+  onfocusout={e => { if (composingField === e.target) composingField = null }}
   ondragover={e => e.preventDefault()} ondrop={e => e.preventDefault()}/>
 <svelte:head><title>{dirty ? '● ' : ''}{title} — Markdown Publisher</title></svelte:head>
 
@@ -391,8 +428,9 @@
       </div>
     </div>
     {#if error || draft.issue}
-      <div role="alert" class="notice"><CircleAlert size={16}/><span>{error || 'YAML 无法解析，原文件处于只读状态。'}</span>
+      <div role="alert" class="notice"><CircleAlert size={16}/><span>{error || '无法确认开头的 YAML，已只读打开。可修复原文或整篇按正文编辑。'}</span>
         {#if draft.issue}<button onclick={() => action('raw')}>查看并修复</button>
+        {:else if showRawHelp}<button onclick={() => action('raw')}>原始文件…</button>
         {:else}
           {#if file && dirty}<button onclick={() => action('copyAs')}>另存为</button>{/if}
           <button class="icon" aria-label="关闭提示" onclick={() => error = ''}><X size={14}/></button>
@@ -437,8 +475,21 @@
     </div>
   {:else if modal === 'raw'}
     <div class="dialog-heading"><strong>原始文件</strong><span>应用后按 ⌘S 保存</span></div>
+    {#if recovery}
+      <p>以下属性暂时无法写入。预览已恢复原值，正文修改已保留。应用以预览为准，取消可保留全部修改。
+        {#each recovery.keys as key}<span>{key}: {JSON.stringify(draft.fields[key])}</span>{/each}
+      </p>
+    {:else if canUseLiteral}
+      <p>如果开头是 Markdown 分隔线，可将整篇作为正文。本次打开期间不拆分属性，重新打开时会重新判断。</p>
+    {/if}
     {#if rawError}<p role="alert" class="danger">{rawError}</p>{/if}
     <textarea bind:value={raw} aria-label="原始 Markdown" spellcheck="false"></textarea>
-    <div class="dialog-actions"><button onclick={dismiss}>取消</button><button class="primary" onclick={applyRaw}>应用</button></div>
+    <div class="dialog-actions">
+      <button onclick={dismiss}>取消</button>
+      {#if canUseLiteral}
+        <button onclick={() => applyRaw(true)}>整篇按正文编辑</button>
+      {/if}
+      <button class="primary" onclick={() => applyRaw()}>{recovery ? '恢复属性并应用' : '应用'}</button>
+    </div>
   {/if}
 </dialog>
