@@ -81,7 +81,8 @@ function protectedKeys({ parsed, fields: prior }: ReturnType<typeof attributes>,
   return keys.filter(key => {
     if (JSON.stringify(fields[key]) === JSON.stringify(prior[key])) return false
     const node = parsed.get(key, true)
-    if (!node) return isMap(parsed.contents) && parsed.contents.flow
+    // An explicit key without a value ("? title") exists but has no range to patch.
+    if (!node) return parsed.has(key) || (isMap(parsed.contents) && parsed.contents.flow)
     // Replacing a sequence would also drop anchors and explicit types on its entries.
     return (!isScalar(node) && !isSeq(node)) || !node.range || node.anchor || node.tag ||
       (isSeq(node) && node.items.some(item => isScalar(item) && (item.anchor || item.tag)))
@@ -97,11 +98,21 @@ export function restoreProtected(draft: Draft) {
   return { keys: locked, fields }
 }
 
+function mappingIndent(yaml: string, parsed: ReturnType<typeof attributes>['parsed']) {
+  if (!parsed.contents) return ''
+  const start = parsed.contents.range?.[0]
+  if (start !== undefined) {
+    const prefix = yaml.slice(yaml.lastIndexOf('\n', start - 1) + 1, start)
+    if (/^ *$/.test(prefix)) return prefix
+  }
+  throw new Error('无法确定 YAML 顶层缩进，请打开原始文件确认属性。')
+}
+
 function editFields(yaml: string, fields: Fields, eol: string) {
   const original = attributes(yaml)
   const { parsed, fields: prior } = original
   const locked = protectedKeys(original, fields)
-  if (locked.length) throw new ProtectedFieldsError(`${locked.join('、')} 涉及特殊 YAML 标记或行内映射。请打开原始文件恢复受保护属性，正文和其他修改会保留。`)
+  if (locked.length) throw new ProtectedFieldsError(`${locked.join('、')} 涉及特殊 YAML 标记、无值键或行内映射。请打开原始文件恢复受保护属性，正文和其他修改会保留。`)
   const edits: { start: number; end: number; value: string }[] = []
   let added = ''
   for (const key of keys) {
@@ -109,15 +120,21 @@ function editFields(yaml: string, fields: Fields, eol: string) {
     if (value === JSON.stringify(prior[key])) continue
     const node = parsed.get(key, true)
     if (!node) {
-      added += key + ': ' + value + eol
+      added += mappingIndent(yaml, parsed) + key + ': ' + value + eol
       continue
     }
     if ((!isScalar(node) && !isSeq(node)) || !node.range) throw new Error('无法安全修改属性。')
     // Patch only the value range. Unknown fields, quoting, directives and surrounding comments stay intact.
     const [start, end] = node.range
-    const suffix = yaml.slice(start, end).match(/(?:\r\n?|\n)$/)?.[0] ?? ''
+    const previous = yaml.slice(start, end)
+    // An empty block scalar's range includes its header comment and blank lines.
+    const suffix = isScalar(node) && node.value === '' && /^[|>]/.test(previous)
+      ? previous.replace(/^\S+/, '')
+      : previous.match(/(?:\r\n?|\n)$/)?.[0] ?? ''
     const pad = yaml[start - 1] === ':' ? ' ' : ''
-    edits.push({ start, end, value: pad + value + suffix })
+    // Empty scalars can have a zero-width range immediately before the comment.
+    const gap = start === end && yaml[end] === '#' ? ' ' : ''
+    edits.push({ start, end, value: pad + value + gap + suffix })
   }
   for (const { start, end, value } of edits.sort((a, b) => b.start - a.start))
     yaml = yaml.slice(0, start) + value + yaml.slice(end)
@@ -127,14 +144,32 @@ function editFields(yaml: string, fields: Fields, eol: string) {
   return result
 }
 
-export function serialize(draft: Draft): string {
-  if (draft.issue) throw new Error('请先修复原始文件中的 YAML。')
-  const { bom, open, yaml, close, body, eol } = split(draft.original, draft.literal)
-  const header = editFields(yaml, draft.fields, eol)
-  const text = normalize(body) === draft.body ? body : draft.body.replaceAll('\n', eol)
+function assemble({ bom, open, close, body, eol }: ReturnType<typeof split>, header: string, currentBody: string) {
+  const text = normalize(body) === currentBody ? body : currentBody.replaceAll('\n', eol)
   if (!open && !header) return bom + text
   const end = close || '---' + eol
   return bom + (open || '---' + eol) + header + end + (text && !/[\r\n]$/.test(end) ? eol : '') + text
+}
+
+export function serialize(draft: Draft): string {
+  if (draft.issue) throw new Error('请先修复原始文件中的 YAML。')
+  const parts = split(draft.original, draft.literal)
+  return assemble(parts, editFields(parts.yaml, draft.fields, parts.eol), draft.body)
+}
+
+export function rawSnapshot(draft: Draft) {
+  if (draft.issue) return { source: draft.original }
+  try {
+    const recovery = restoreProtected(draft)
+    const source = serialize(recovery ? { ...draft, fields: recovery.fields } : draft)
+    return { source, recovery }
+  } catch {
+    // Never retry the failing writer to get back to the original header.
+    const parts = split(draft.original, draft.literal)
+    const fields = loadDocument(draft.original, draft.literal ? 'markdown' : 'auto').fields
+    const changed = keys.filter(key => JSON.stringify(draft.fields[key]) !== JSON.stringify(fields[key]))
+    return { source: assemble(parts, parts.yaml, draft.body), recovery: { keys: changed, fields } }
+  }
 }
 
 // Re-open exactly what would be written before allowing any disk I/O. Text typed

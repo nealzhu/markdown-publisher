@@ -176,7 +176,8 @@ async function checkRawRecovery() {
     document.querySelector<HTMLButtonElement>('.notice button')!.click()
     await tick()
     await apply()
-    check(view() === cm && !button('移除标签 test') && title.value === '手动', 'selective restore')
+    const restoredTitle = title.value
+    check(view() === cm && !button('移除标签 test') && restoredTitle === '手动', 'selective restore')
     check(undo(cm) && cm.state.doc.toString() === '正文' && redo(cm), 'recovery history')
     button('保存').click()
     await wait(100)
@@ -193,6 +194,62 @@ async function checkRawRecovery() {
     button('保存').click()
     await wait(100)
     check(saved[1] === ambiguous, 'literal roundtrip')
+
+    const setRaw = async (source: string) => {
+      open()
+      await tick()
+      field(raw(), source)
+      await apply()
+    }
+    await setRaw('---\ntitle: # 待填写\ndescription: # 文章摘要\ntags: # 文章标签\ncustom: 保留\n---\n正文')
+    field(title, '新标题')
+    field(summary, '新摘要')
+    field(tags, '春天')
+    button('保存').click()
+    await wait(100)
+    check(saved[2] === '---\ntitle: "新标题" # 待填写\ndescription: "新摘要" # 文章摘要\ntags: ["春天"] # 文章标签\ncustom: 保留\n---\n正文',
+      'empty values with inline comments')
+    await setRaw('---\n  title: 旧标题\n  custom: 保留\n---\n正文')
+    field(summary, '追加')
+    field(tags, '春天')
+    button('保存').click()
+    await wait(100)
+    check(saved[3] === '---\n  title: 旧标题\n  custom: 保留\n  description: "追加"\n  tags: ["春天"]\n---\n正文',
+      'indented mapping insertions')
+
+    // A BOM inside the header makes the map prefix unsafe to reuse as indentation.
+    const unsafe = '---\n\uFEFF  custom:\n    nested: 保留\n---\n正文'
+    await setRaw(unsafe)
+    const edited = view()
+    edited.dispatch({ changes: { from: 2, insert: '新段落' } })
+    field(title, '暂存标题')
+    field(summary, '暂存摘要')
+    field(tags, '暂存标签')
+    const copyAs = Array.from(document.querySelectorAll<HTMLButtonElement>('#more button'))
+      .find(b => b.textContent?.includes('另存为'))!
+    for (const saveButton of [button('保存'), copyAs]) {
+      saveButton.click()
+      await wait(100)
+      check(saved.length === 4 && document.querySelector('.notice')?.textContent?.includes('缩进'),
+        'failed serialization must not write')
+    }
+    document.querySelector<HTMLButtonElement>('.notice button')!.click()
+    await tick()
+    const warning = document.querySelector('dialog p')?.textContent
+    check(raw()?.value === unsafe + '新段落' && ['暂存标题', '暂存摘要', '暂存标签'].every(v => warning?.includes(v)),
+      'fallback includes current body and identifies pending values')
+    await apply('button:first-child')
+    check(title.value === '暂存标题' && summary.value === '暂存摘要' && button('移除标签 暂存标签') &&
+      edited.state.doc.toString() === '正文新段落', 'cancel preserves all edits')
+    open()
+    await tick()
+    await apply()
+    check(saved.length === 4 && view() === edited && !title.value && !summary.value && !button('移除标签 暂存标签'),
+      'explicit recovery must not save or remount')
+    check(undo(edited) && edited.state.doc.toString() === '正文' && redo(edited), 'fallback undo history')
+    button('保存').click()
+    await wait(100)
+    check(saved[4] === unsafe + '新段落', 'explicit save after fallback')
   } finally {
     native.saveNew = save
   }

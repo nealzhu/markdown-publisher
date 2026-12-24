@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { derivedTitle, loadDocument, serialize, saveSnapshot, ProtectedFieldsError, restoreProtected } from '../src/lib/document'
+import { derivedTitle, loadDocument, rawSnapshot, serialize, saveSnapshot, ProtectedFieldsError, restoreProtected } from '../src/lib/document'
 
 describe('Markdown on disk', () => {
   it.each([
@@ -39,6 +39,43 @@ describe('Markdown on disk', () => {
     const text = serialize(note)
     expect(text).toContain('custom: 42\n---\n正文')
     expect(loadDocument(text).fields).toEqual(note.fields)
+  })
+
+  it.each(['\n', '\r\n'])('keeps comments on empty values with %j line endings', eol => {
+    const text = ['\uFEFF---', 'title: # 待填写', 'description:   # 文章摘要', 'tags:\t# 文章标签',
+      'custom: 保留', '---', '正文', ''].join(eol)
+    const draft = loadDocument(text)
+    draft.fields.title = '新标题'
+    const title = text.replace('# 待填写', '"新标题" # 待填写')
+    expect(saveSnapshot(draft).original).toBe(title)
+    draft.fields.description = '新摘要'
+    const description = title.replace('# 文章摘要', '"新摘要" # 文章摘要')
+    expect(saveSnapshot(draft).original).toBe(description)
+    draft.fields.tags = ['春天', '秋天']
+    const saved = saveSnapshot(draft)
+    expect(saved.original).toBe(description.replace('# 文章标签', '["春天","秋天"] # 文章标签'))
+    expect(saved.fields).toEqual(draft.fields)
+    expect(saveSnapshot(saved).original).toBe(saved.original)
+  })
+
+  it.each(['  ', '    '])('appends at the root mapping indentation %j', indent => {
+    const header = '\uFEFF---\r\n# 文件说明\r\n' + indent + 'title: 旧标题\r\n' +
+      indent + 'custom: 保留\r\n# 末尾注释\r\n'
+    const tail = '...\r\n正文\r\n'
+    const draft = loadDocument(header + tail)
+    draft.fields.description = '新摘要'
+    draft.fields.tags = ['春天']
+    const saved = saveSnapshot(draft)
+    expect(saved.original).toBe(header + indent + 'description: "新摘要"\r\n' + indent + 'tags: ["春天"]\r\n' + tail)
+    expect(saved.fields).toEqual(draft.fields)
+  })
+
+  it('preserves comments and blank lines inside empty block scalar ranges', () => {
+    const text = '---\r\ntitle: | # 待填写\r\ndescription: >-  # 文章摘要\r\n\r\ncustom: 保留\r\n---\r\n正文'
+    const draft = loadDocument(text)
+    draft.fields.title = '新标题'
+    draft.fields.description = '新摘要'
+    expect(saveSnapshot(draft).original).toBe(text.replace('|', '"新标题"').replace('>-', '"新摘要"'))
   })
 
   it.each(['tags: [&tag 春天]', 'tags:\n  - &tag 春天'])('protects anchors inside %s', tags => {
@@ -129,6 +166,35 @@ describe('thematic breaks and frontmatter', () => {
 })
 
 describe('protected metadata recovery', () => {
+  it('never duplicates a valueless explicit key and keeps other edits in the recovery preview', () => {
+    const header = '---\n? title\ncustom: 保留\n---\n'
+    const draft = loadDocument(header + '正文')
+    draft.body += '！'
+    draft.fields.title = '待处理'
+    draft.fields.description = '可保留'
+    expect(() => saveSnapshot(draft)).toThrow(/原始文件/)
+    const preview = rawSnapshot(draft)
+    expect(preview.recovery?.keys).toEqual(['title'])
+    expect(preview.source).toBe(header.replace('保留\n', '保留\ndescription: "可保留"\n') + '正文！')
+    expect(draft.fields.title).toBe('待处理')
+    expect(draft.original).toBe(header + '正文')
+    expect(saveSnapshot({ ...draft, fields: preview.recovery!.fields }).original).toBe(preview.source)
+  })
+
+  it('can always preview the original header with current body if the mapping prefix is unsafe', () => {
+    const header = '\uFEFF---\r\n\uFEFF  custom:\r\n    nested: 保留\r\n...\r\n'
+    const draft = loadDocument(header + '原文')
+    expect(draft.body).toBe('原文')
+    draft.body = '改过的正文\n下一段'
+    draft.fields.tags = ['暂存']
+    expect(() => serialize(draft)).toThrow(/原始文件/)
+    const preview = rawSnapshot(draft)
+    expect(preview.source).toBe(header + '改过的正文\r\n下一段')
+    expect(preview.recovery?.keys).toEqual(['tags'])
+    expect(draft.fields.tags).toEqual(['暂存'])
+    expect(saveSnapshot({ ...draft, fields: preview.recovery!.fields }).original).toBe(preview.source)
+  })
+
   it.each(['tags: [&tag 春天]\nextra: *tag', 'tags: [!!str 春天]'])('recovers only protected edits for %s', yaml => {
     const header = '---\n' + yaml + '\ntitle: 旧\n---\n'
     const draft = loadDocument(header + '正文')

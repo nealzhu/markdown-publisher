@@ -5,7 +5,7 @@
   import Sidebar from './components/Sidebar.svelte'
   import Properties from './components/Properties.svelte'
   import Settings from './components/Settings.svelte'
-  import { derivedTitle, loadDocument, normalize, restoreProtected, saveSnapshot, serialize, titleLimit } from './lib/document'
+  import { derivedTitle, loadDocument, normalize, rawSnapshot, saveSnapshot, titleLimit } from './lib/document'
   import { native, basename, type OpenFile, type Scope, type Entry } from './lib/native'
   import { loadPreferences, storePreferences } from './lib/preferences'
   import { modes, type Mode } from './lib/actions'
@@ -46,7 +46,7 @@
   let modal = $state<'settings' | 'raw' | 'confirm' | ''>('')
   let raw = $state('')
   let rawSource = ''
-  let recovery = $state<ReturnType<typeof restoreProtected>>()
+  let recovery = $state<ReturnType<typeof rawSnapshot>['recovery']>()
   let rawError = $state('')
   const canUseLiteral = $derived(!recovery && /^\uFEFF?---[ \t]*\n/.test(raw))
   let pending = $state<(() => Promise<void>) | null>(null)
@@ -201,8 +201,9 @@
     closing = false
   }
   function openRaw() {
-    recovery = draft.issue ? undefined : restoreProtected(draft)
-    rawSource = draft.issue ? draft.original : serialize(recovery ? { ...draft, fields: recovery.fields } : draft)
+    const preview = rawSnapshot(draft)
+    recovery = preview.recovery
+    rawSource = preview.source
     raw = normalize(rawSource)
     rawError = draft.issue ?? ''
     show('raw')
@@ -475,7 +476,9 @@
   {:else if modal === 'raw'}
     <div class="dialog-heading"><strong>原始文件</strong><span>应用后按 ⌘S 保存</span></div>
     {#if recovery}
-      <p>下方已将 {recovery.keys.join('、')} 恢复为原值，保留正文和其他属性的改动。应用后生效，取消将保留当前编辑。</p>
+      <p>以下属性暂时无法写入。预览已恢复原值，正文修改已保留。应用以预览为准，取消可保留全部修改。
+        {#each recovery.keys as key}<span>{key}: {JSON.stringify(draft.fields[key])}</span>{/each}
+      </p>
     {:else if canUseLiteral}
       <p>如果开头是 Markdown 分隔线，可将整篇作为正文。本次打开期间不拆分属性，重新打开时会重新判断。</p>
     {/if}
